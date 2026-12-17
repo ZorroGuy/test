@@ -3,7 +3,7 @@
  * FabScreenshotCaptureDialog (self-contained)
  *
  * Everything this dialog needs is inside this one file: the file upload card
- * (gallery / camera / Flutter picker, preview, delete), the error boundary,
+ * (gallery / camera, preview, delete), the error boundary,
  * the alert and the small file helpers. No Redux, no RTK Query, no app config.
  *
  * Needs: react, @mui/material, @mui/icons-material, react-hook-form, html2canvas
@@ -21,14 +21,8 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
-  Divider,
-  Drawer,
   Fab,
   IconButton,
-  List,
-  ListItemButton,
-  ListItemIcon,
-  ListItemText,
   Stack,
   Typography,
   TextField,
@@ -66,50 +60,9 @@ const DEFAULT_CC_RECIPIENTS = [
   "santhoshkumarm@chola.murugappa.com",
 ];
 
-const WEBVIEW_REDIRECTION_URL = `${window.location.origin}/redirect`;
-
-/* ------------------------------------------------------------------ */
-/* Flutter bridge (was utils/Bridge.js)                                */
-/* ------------------------------------------------------------------ */
-
-const isFlutter = () => !!window.flutter_inappwebview;
-
-const sendToFlutter = async (method, ...args) => {
-  if (!isFlutter()) return null;
-  return window.flutter_inappwebview.callHandler(method, ...args);
-};
-
 /* ------------------------------------------------------------------ */
 /* File helpers (were in utils/Helper.js)                              */
 /* ------------------------------------------------------------------ */
-
-const detectMimeTypeFromBase64 = (base64) => {
-  const rawBase64 = base64.split(",")[1];
-  if (rawBase64.startsWith("/9j/")) return "image/jpeg";
-  if (rawBase64.startsWith("iVBORw0KGgo")) return "image/png";
-  if (rawBase64.startsWith("JVBER")) return "application/pdf";
-  if (rawBase64.startsWith("UEsDB"))
-    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  if (rawBase64.startsWith("0M8R4KGx")) return "application/msword";
-  return "application/octet-stream";
-};
-
-const base64ToBlob = (base64, mimeType) => {
-  const cleanBase64 = base64.includes(",") ? base64.split(",")[1] : base64;
-  const byteChars = atob(cleanBase64);
-  const byteArrays = [];
-
-  for (let i = 0; i < byteChars.length; i += 512) {
-    const slice = byteChars.slice(i, i + 512);
-    const byteNumbers = new Array(slice.length);
-    for (let j = 0; j < slice.length; j++) {
-      byteNumbers[j] = slice.charCodeAt(j);
-    }
-    byteArrays.push(new Uint8Array(byteNumbers));
-  }
-
-  return new Blob(byteArrays, { type: mimeType });
-};
 
 const getFileMetaFromBlob = (blob) => {
   const type = blob.type;
@@ -420,7 +373,6 @@ function useFileUploadCard({
 }) {
   const [preview, setPreview] = useState(null);
   const [uploading, setUploading] = useState(false);
-  const [openPicker, setOpenPicker] = useState(false);
   const galleryInputRef = useRef(null);
   const cameraInputRef = useRef(null);
 
@@ -620,38 +572,6 @@ function useFileUploadCard({
     e.target.value = "";
   };
 
-  const handleFlutterPicker = async (source) => {
-    try {
-      setOpenPicker(false);
-      const fileData = await sendToFlutter(
-        "CapturefileanddocumentBaseUrl",
-        source,
-      );
-      if (!fileData?.path) return;
-
-      const base64 = `data:image/jpg;base64,${fileData.path}`;
-      const mimeType = detectMimeTypeFromBase64(base64);
-      const blob = base64ToBlob(base64, mimeType);
-      const file = new File([blob], `upload.${mimeType.split("/")[1]}`, {
-        type: mimeType,
-      });
-      if (!validateFileSize(file)) return;
-      const fileMeta = await validateFileType(file);
-      if (!fileMeta) return;
-
-      setPreview({
-        previewUrl: URL.createObjectURL(file),
-        fileType: fileMeta.fileType,
-        mimeType: fileMeta.mimeType,
-        isObjectUrl: true,
-      });
-
-      uploadFile(file);
-    } catch {
-      showAlert("error", "File selection failed.");
-    }
-  };
-
   const openWebPicker = (source) => {
     if (uploading || !canUpload) return;
     if (source === "camera") {
@@ -664,13 +584,10 @@ function useFileUploadCard({
   return {
     preview,
     uploading,
-    openPicker,
-    setOpenPicker,
     galleryInputRef,
     cameraInputRef,
     handleDeleteLocalFile,
     handleWebSelect,
-    handleFlutterPicker,
     openWebPicker,
   };
 }
@@ -679,7 +596,6 @@ function FileUploadActions({
   acceptsPdf,
   isLocked,
   canUpload,
-  handleFlutterPicker,
   openWebPicker,
 }) {
   return (
@@ -693,31 +609,11 @@ function FileUploadActions({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          if (isFlutter()) {
-            void handleFlutterPicker("Gallery");
-            return;
-          }
           openWebPicker("gallery");
         }}
       >
         Gallery
       </Button>
-      {acceptsPdf && isFlutter() && (
-        <Button
-          variant="outlined"
-          size="medium"
-          sx={{ ...imageActionButtonSx, ...outlinedActionSx }}
-          startIcon={<DescriptionIcon />}
-          disabled={isLocked || !canUpload}
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            void handleFlutterPicker("File");
-          }}
-        >
-          Document
-        </Button>
-      )}
       <Button
         variant="contained"
         size="medium"
@@ -727,10 +623,6 @@ function FileUploadActions({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          if (isFlutter()) {
-            void handleFlutterPicker("Camera");
-            return;
-          }
           openWebPicker("camera");
         }}
       >
@@ -997,62 +889,16 @@ function FileUploadPreview({
   );
 }
 
-function FileUploadPicker({ open, onClose, acceptsPdf, handleFlutterPicker }) {
-  return (
-    <ErrorBoundary>
-      <Drawer
-        anchor="bottom"
-        open={open}
-        onClose={onClose}
-        PaperProps={{
-          sx: { borderTopLeftRadius: 16, borderTopRightRadius: 16, pb: 1 },
-        }}
-      >
-        <Box px={2} py={1}>
-          <Typography fontWeight={600} align="center" mb={1}>
-            Choose file source
-          </Typography>
-          <Divider />
-          <List>
-            <ListItemButton onClick={() => handleFlutterPicker("Gallery")}>
-              <ListItemIcon>
-                <PhotoLibraryIcon color="primary" />
-              </ListItemIcon>
-              <ListItemText primary="Gallery" />
-            </ListItemButton>
-            {acceptsPdf && (
-              <ListItemButton onClick={() => handleFlutterPicker("File")}>
-                <ListItemIcon>
-                  <DescriptionIcon color="primary" />
-                </ListItemIcon>
-                <ListItemText primary="Document" />
-              </ListItemButton>
-            )}
-            <ListItemButton onClick={() => handleFlutterPicker("Camera")}>
-              <ListItemIcon>
-                <PhotoCameraIcon color="primary" />
-              </ListItemIcon>
-              <ListItemText primary="Camera" />
-            </ListItemButton>
-          </List>
-        </Box>
-      </Drawer>
-    </ErrorBoundary>
-  );
-}
-
 function FileUploadField({
   name,
   label,
   error,
   preview,
   uploading,
-  setOpenPicker,
   galleryInputRef,
   cameraInputRef,
   handleDeleteLocalFile,
   handleWebSelect,
-  handleFlutterPicker,
   openWebPicker,
   showSkeleton,
   canUpload,
@@ -1068,18 +914,7 @@ function FileUploadField({
         ? "default"
         : "pointer";
 
-  const handlePdfClick = async () => {
-    if (isFlutter()) {
-      await sendToFlutter(
-        "navigatetowebvieworiframe",
-        preview.previewUrl,
-        "CSEL",
-        WEBVIEW_REDIRECTION_URL,
-        WEBVIEW_REDIRECTION_URL,
-        false,
-      );
-      return;
-    }
+  const handlePdfClick = () => {
     openPreviewWindow(preview.previewUrl);
   };
 
@@ -1088,7 +923,6 @@ function FileUploadField({
       acceptsPdf={acceptsPdf}
       isLocked={uploading}
       canUpload={canUpload}
-      handleFlutterPicker={handleFlutterPicker}
       openWebPicker={openWebPicker}
     />
   ) : null;
@@ -1130,7 +964,7 @@ function FileUploadField({
   return (
     <>
       <label
-        htmlFor={!isFlutter() && !hasInlinePickerActions ? name : undefined}
+        htmlFor={!hasInlinePickerActions ? name : undefined}
         style={{ display: "block", width: "100%" }}
       >
         <Box
@@ -1149,15 +983,8 @@ function FileUploadField({
             opacity: canUpload ? 1 : 0.6,
             p: 2,
           }}
-          onClick={(e) => {
-            if (uploading || !canUpload || hasInlinePickerActions) return;
-            if (isFlutter()) {
-              e.preventDefault();
-              setOpenPicker(true);
-            }
-          }}
         >
-          {!isFlutter() && !uploading && (
+          {!uploading && (
             <>
               <input
                 ref={galleryInputRef}
@@ -1251,12 +1078,6 @@ function FileUploadCardInner({ value, onChange, error, showAlert, ...props }) {
         acceptsPdf={acceptsPdf}
         hasInlinePickerActions={hasInlinePickerActions}
         {...upload}
-      />
-      <FileUploadPicker
-        open={upload.openPicker}
-        onClose={() => upload.setOpenPicker(false)}
-        acceptsPdf={acceptsPdf}
-        handleFlutterPicker={upload.handleFlutterPicker}
       />
     </ErrorBoundary>
   );
