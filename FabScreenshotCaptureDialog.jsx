@@ -28,66 +28,18 @@ import PhotoLibraryIcon from "@mui/icons-material/PhotoLibrary";
 
 // ---------- Constants ----------
 
-const JIRA_BASE_URL =
-  import.meta.env.VITE_APP_ENV === "prod"
-    ? "https://lapig.chola.murugappa.com/cseljiraapi/1.0.0"
-    : "/api5";
+// TODO: move to .env later
+const JIRA_TICKET_URL =
+  "https://lapig.chola.murugappa.com/cseljiraapi/1.0.0/ticket/create-with-attachment";
+const JIRA_TOKEN = ""; // add token here if the API needs one
 
-const DEFAULT_JIRA_TICKET_URL = `${JIRA_BASE_URL}/ticket/create-with-attachment`;
-
-const DEFAULT_CC_RECIPIENTS = [
-  "CSELLOS@chola.murugappa.com",
-  "manikandansk@chola.murugappa.com",
-  "manojkumarbs@chola.murugappa.com",
-  "nakkeeranj@chola.murugappa.com",
-  "ashwinrajr@chola.murugappa.com",
-  "mdwasim@chola.murugappa.com",
-  "santhoshkumarm@chola.murugappa.com",
-];
+const APP_STAGE = "DDE";
+const PRIORITY = "High";
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB
-
 const EMAIL_REGEX = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 
-// First matching path wins. Anything else shows "NA".
-const PAGE_LABELS = [
-  ["/create-loan", "QDE"],
-  ["/recent-loan-application", "Recent Loan Applications"],
-  ["/dashboard-access", "Dashboard Access"],
-  ["/user-profile", "Profile"],
-  ["/loan-application", "DDE"],
-  ["/eligibility", "DDE"],
-  ["/banking", "DDE"],
-  ["/employment", "DDE"],
-  ["/kyc/external", "DDE"],
-  ["/reference/add", "DDE"],
-  ["/add-visitor", "DDE"],
-  ["/add-visit", "DDE"],
-  ["/document-submission", "DDE"],
-  ["/other-documents/other", "DDE"],
-  ["/credit-queue", "DDE"],
-  ["/loan-summary", "DDE"],
-  ["/cmr-report/cmr", "DDE"],
-];
-
 // ---------- Helpers ----------
-
-const getEnvLabel = () =>
-  import.meta.env.VITE_APP_ENV === "prod" ? "PROD" : "UAT";
-
-const getPageLabel = (pathname = "") => {
-  const path = pathname.toLowerCase();
-  if (!path || path === "/") return "Dashboard";
-
-  const match = PAGE_LABELS.find(([route]) => path.includes(route));
-  return match ? match[1] : "NA";
-};
-
-// react-router keeps navigation state in history.state.usr
-const getRouterState = () => window.history.state?.usr || {};
-
-const buildIssueTitle = ({ pageLabel, loanType, leadNo }) =>
-  [getEnvLabel(), pageLabel, loanType, leadNo].filter(Boolean).join(" | ");
 
 const parseEmails = (text = "") =>
   text
@@ -95,8 +47,7 @@ const parseEmails = (text = "") =>
     .map((email) => email.trim())
     .filter(Boolean);
 
-const findInvalidEmail = (emails) =>
-  emails.find((email) => !EMAIL_REGEX.test(email));
+const isValidEmail = (email) => EMAIL_REGEX.test(email);
 
 const validateImage = (file) => {
   if (!file.type.startsWith("image/")) return "Only image files are allowed.";
@@ -104,6 +55,7 @@ const validateImage = (file) => {
   return "";
 };
 
+// Takes a screenshot of the whole page and returns it as a PNG file
 const captureScreenshot = async () => {
   const canvas = await html2canvas(document.body, {
     useCORS: true,
@@ -126,19 +78,44 @@ const captureScreenshot = async () => {
   });
 };
 
-const raiseJiraIssue = async ({ url, token, payload, file }) => {
+// Builds the API payload. Same fields as the Postman request.
+const buildPayload = ({ email, summary, description, zone, leadNo, branch, mobile, ccList }) => ({
+  email,
+  summary,
+  description,
+  app_stage_parent: APP_STAGE,
+  zone,
+  lead_application_no: leadNo,
+  source_branch: branch,
+  contact_no: mobile,
+  priority: PRIORITY,
+  recipients: ccList,
+});
+
+// Sends the ticket as multipart form data: "data" (JSON) + "file"
+const createJiraTicket = async (payload, file) => {
   const formData = new FormData();
   formData.append("data", JSON.stringify(payload));
   formData.append("file", file);
 
-  const response = await fetch(url, {
+  const headers = { accept: "application/json" };
+  if (JIRA_TOKEN) headers.Authorization = `Bearer ${JIRA_TOKEN}`;
+
+  // Don't set Content-Type, the browser adds the multipart boundary
+  const response = await fetch(JIRA_TICKET_URL, {
     method: "POST",
+    headers,
     body: formData,
-    headers: { Authorization: `Bearer ${token}` },
   });
 
   const data = await response.json().catch(() => ({}));
-  return { ok: response.status === 200, status: response.status, data };
+  return { ok: response.ok, data };
+};
+
+// API errors come back either as a string or as { message }
+const getErrorMessage = (data) => {
+  if (typeof data?.detail === "string") return data.detail;
+  return data?.detail?.message || "Failed to raise issue. Please try again.";
 };
 
 // ---------- Styles ----------
@@ -469,12 +446,15 @@ export default function FabScreenshotCaptureDialog({
   setReportIssueOpen = () => {},
   showFab = false,
   dialogTitle = "Raise a bug/issue",
-  userData = {}, // { emailID, mobileNo }
-  leadId = "",
+  // User details, passed from the parent
+  userEmail = "",
+  userName = "",
+  mobileNo = "",
+  // Lead details, passed from the parent
+  leadNo = "",
   loanType = "",
-  jiraTicketUrl = DEFAULT_JIRA_TICKET_URL,
-  jiraToken = import.meta.env.VITE_JIRA_TICKET_TOKEN,
-  defaultCcRecipients = DEFAULT_CC_RECIPIENTS,
+  zone = "",
+  branch = "",
   onSubmit,
 }) {
   const [open, setOpen] = useState(false);
@@ -487,21 +467,15 @@ export default function FabScreenshotCaptureDialog({
     defaultValues: EMPTY_FORM,
   });
 
-  const routerState = getRouterState();
-  const leadDetail = routerState.leadDetail || {};
-  const pageLabel = getPageLabel(window.location.pathname);
-  const leadNo = leadId ? String(leadId) : leadDetail.application_no;
-  const title = buildIssueTitle({
-    pageLabel,
-    loanType: loanType || leadDetail.loan_type,
-    leadNo,
-  });
+  // Ticket title, e.g. "DDE | PL | APP56789"
+  const title = [APP_STAGE, loanType, leadNo].filter(Boolean).join(" | ");
 
   const showAlert = (severity, message, alertTitle = "") =>
     setAlert({ severity, message, title: alertTitle });
 
   const closeAlert = useCallback(() => setAlert(null), []);
 
+  // Take a screenshot, then open the dialog
   const startReport = async () => {
     setErrorText("");
     setCapturing(true);
@@ -517,7 +491,7 @@ export default function FabScreenshotCaptureDialog({
     }
   };
 
-  // Open when the parent sets reportIssueOpen (e.g. from a header menu)
+  // Parent opens the dialog by setting reportIssueOpen to true
   useEffect(() => {
     if (reportIssueOpen) startReport();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -534,61 +508,56 @@ export default function FabScreenshotCaptureDialog({
     if (!submitting) resetAndClose();
   };
 
-  const submitIssue = async ({ screenshot, ccEmails, description }) => {
+  const onFormSubmit = async (formValues) => {
     setErrorText("");
 
-    if (!screenshot) {
+    // 1. Check the inputs
+    if (!isValidEmail(userEmail)) {
+      showAlert("error", "User email is missing or invalid.", "Error Message");
+      return;
+    }
+
+    if (!formValues.screenshot) {
       setErrorText("Please attach a screenshot/image before submitting.");
       return;
     }
 
-    const ccList = parseEmails(ccEmails);
-    const invalidEmail = findInvalidEmail(ccList);
-    if (invalidEmail) {
-      showAlert("error", `Invalid CC email: ${invalidEmail}`, "Error Message");
+    const ccList = parseEmails(formValues.ccEmails);
+    const wrongEmail = ccList.find((email) => !isValidEmail(email));
+    if (wrongEmail) {
+      showAlert("error", `Invalid CC email: ${wrongEmail}`, "Error Message");
       return;
     }
 
-    const payload = {
-      email: userData?.emailID ?? "",
+    // 2. Build the payload
+    const payload = buildPayload({
+      email: userEmail,
       summary: title,
-      description: description.trim(),
-      lead_application_no: leadId ? String(leadId) : "",
-      app_stage_parent: pageLabel,
-      zone: leadDetail.zone || "",
-      source_branch: leadDetail.branch || "",
-      contact_no: userData?.mobileNo,
-      priority: "High",
-      recipients: [...defaultCcRecipients, ...ccList],
-      attachment: screenshot.name,
-    };
+      description: formValues.description.trim(),
+      zone,
+      leadNo,
+      branch,
+      mobile: mobileNo,
+      ccList,
+    });
 
+    // 3. Call the API
     setSubmitting(true);
     try {
-      const { ok, status, data } = await raiseJiraIssue({
-        url: jiraTicketUrl,
-        token: jiraToken,
-        payload,
-        file: screenshot,
-      });
+      const { ok, data } = await createJiraTicket(payload, formValues.screenshot);
 
       if (!ok) {
-        const message =
-          status === 400 && data?.detail?.message
-            ? data.detail.message
-            : "Failed to raise issue. Please try again.";
-        showAlert("error", message, "Error Message");
+        showAlert("error", getErrorMessage(data), "Error Message");
         return;
       }
 
-      const ticket =
-        data?.ticket_key || data?.detail?.existing_tickets?.join(", ");
+      const ticket = data?.ticket_key || data?.detail?.existing_tickets?.join(", ");
       showAlert(
         "success",
-        `${ticket}: Jira issue raised successfully. Please check your email for updates.`,
+        `${ticket || "Ticket"}: Jira issue raised successfully. Please check your email for updates.`,
         "Success Message",
       );
-      onSubmit?.(screenshot);
+      onSubmit?.(formValues.screenshot);
       resetAndClose();
     } catch (error) {
       console.error(error);
@@ -620,6 +589,10 @@ export default function FabScreenshotCaptureDialog({
           <Stack spacing={2} sx={{ pt: 1 }}>
             <TextField fullWidth label="Title" value={title} disabled required />
 
+            {userName && (
+              <TextField fullWidth label="Raised by" value={userName} disabled />
+            )}
+
             <Controller
               name="ccEmails"
               control={control}
@@ -647,9 +620,7 @@ export default function FabScreenshotCaptureDialog({
                   label="Issue Description"
                   placeholder="Enter any additional Issue Description..."
                   error={Boolean(fieldState.error)}
-                  helperText={
-                    fieldState.error ? "Issue Description is required" : ""
-                  }
+                  helperText={fieldState.error ? "Issue Description is required" : ""}
                 />
               )}
             />
@@ -662,9 +633,7 @@ export default function FabScreenshotCaptureDialog({
                   value={field.value}
                   onChange={field.onChange}
                   hasError={Boolean(errorText) && !field.value}
-                  onInvalidFile={(message) =>
-                    showAlert("error", message, "Error Message")
-                  }
+                  onInvalidFile={(message) => showAlert("error", message, "Error Message")}
                 />
               )}
             />
@@ -683,11 +652,9 @@ export default function FabScreenshotCaptureDialog({
           </Button>
           <Button
             variant="contained"
-            onClick={handleSubmit(submitIssue)}
+            onClick={handleSubmit(onFormSubmit)}
             disabled={submitting}
-            startIcon={
-              submitting ? <CircularProgress size={16} color="inherit" /> : null
-            }
+            startIcon={submitting ? <CircularProgress size={16} color="inherit" /> : null}
           >
             Submit
           </Button>
